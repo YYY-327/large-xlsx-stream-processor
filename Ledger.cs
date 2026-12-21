@@ -444,6 +444,12 @@ class Ledger : Form {
  NumericUpDown header=new NumericUpDown{Minimum=1,Maximum=1048576,Width=70};
  Label status=new Label{Dock=DockStyle.Bottom,Height=38,Text="請選擇 XLSX 或還原備份"};
  sealed class Grid:DataGridView{
+  public void CheckMove(Keys key,int row,int col,int count){
+   CurrentCell=this[2,3];ClearSelection();CurrentCell.Selected=true;
+   ProcessDataGridViewKey(new KeyEventArgs(key));
+   if(CurrentCell.RowIndex!=row||CurrentCell.ColumnIndex!=col||SelectedCells.Count!=count)
+    throw new Exception(key+" got "+CurrentCell.RowIndex+","+CurrentCell.ColumnIndex+","+SelectedCells.Count);
+  }
   public Grid(){
    DoubleBuffered=true;VirtualMode=true;AllowUserToOrderColumns=true;
    AllowUserToResizeRows=false;AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.None;
@@ -578,6 +584,88 @@ class Ledger : Form {
    }finally{File.Delete(tmp);}
   },()=>status.Text="已儲存 "+dest);
  }
+ static readonly string[][] Guide={
+  new[]{"主視窗","F1","開啟快捷鍵說明"},
+  new[]{"主視窗","Ctrl + F","切換至查詢，選取查詢框中的文字"},
+  new[]{"查詢","F3 ／ Shift + F3","找下一個 ／ 上一個。沒有關鍵字時開啟查詢框"},
+  new[]{"查詢框","Enter ／ Shift + Enter","找下一個 ／ 上一個，只查目前顯示的列"},
+  new[]{"查詢中","Esc","停止尋找，保留原篩選條件"},
+  new[]{"資料表","Ctrl + C ／ Ctrl + Insert","複製選取內容，不含欄名"},
+  new[]{"資料表","Ctrl + V","從目前格貼上，依顯示欄序寫入，略過隱藏列"},
+  new[]{"資料表","Ctrl + Z","切換最近一次修改的復原與重做"},
+  new[]{"前往第幾筆","Enter","在「編輯與檢視」輸入筆數後跳至該筆"},
+  new[]{"資料表","↑ ↓ ← →","往指定方向移動一格"},
+  new[]{"資料表","Tab ／ Shift + Tab","移至下一格 ／ 上一格，行尾會換列"},
+  new[]{"資料表","Enter ／ Shift + Enter","往下 ／ 往上移動一列"},
+  new[]{"資料表","Home ／ End","移至這一列的第一欄 ／ 最後一欄"},
+  new[]{"資料表","Ctrl + Home ／ Ctrl + End","移至表格左上角 ／ 右下角"},
+  new[]{"資料表","Ctrl + 方向鍵","移至該方向的表格邊界"},
+  new[]{"資料表","Page Up ／ Page Down","往上 ／ 往下移動一個畫面的列數"},
+  new[]{"資料表","Shift + 方向鍵","延伸選取範圍，底部顯示數值統計"},
+  new[]{"資料表","Shift + Home ／ End","延伸選取至本列開頭 ／ 結尾"},
+  new[]{"資料表","Shift + Page Up ／ Page Down","向上 ／ 向下延伸選取一頁"},
+  new[]{"資料表","Ctrl + Shift + 方向鍵","延伸選取至該方向的表格邊界"},
+  new[]{"資料表","Ctrl + Shift + Home ／ End","延伸選取至左上角 ／ 右下角"},
+  new[]{"資料表","Ctrl + A","選取目前結果的全部儲存格，大表可能較慢"},
+  new[]{"文字輸入框","Ctrl + A ／ Ctrl + X","全選文字 ／ 剪下選取文字"},
+  new[]{"文字輸入框","Ctrl + C ／ Ctrl + V","複製 ／ 貼上文字，只影響輸入框"},
+  new[]{"文字輸入框","Ctrl + Z","復原文字輸入框中的修改"},
+  new[]{"下拉選單","Alt + ↓ ／ F4","展開或收合選單"},
+  new[]{"欄位值清單","空白鍵","勾選或取消勾選目前的項目"},
+  new[]{"工具列","Tab ／ Shift + Tab","移至下一個 ／ 上一個控制項"},
+  new[]{"按鈕","空白鍵","執行目前取得焦點的按鈕"},
+  new[]{"視窗","Alt + F4","關閉目前視窗。主程式處理資料時無法關閉"},
+  new[]{"說明視窗","Esc","關閉說明，回到原來的工作位置"},
+  new[]{"滑鼠操作","雙擊儲存格","開啟單格編輯視窗"},
+  new[]{"滑鼠操作","拖曳 ／ Shift + 點選","框選多格 ／ 延伸選取到指定格"},
+  new[]{"滑鼠操作","Ctrl + 點選","逐格加入選取範圍或取消選取"},
+  new[]{"滑鼠操作","點欄名 ／ 拖曳欄名","開啟篩選 ／ 調整欄位顯示順序"}
+ };
+ Button helpButton=new Button{Text="說明   F1",Dock=DockStyle.Right,Width=108,BackColor=Color.FromArgb(20,93,105),ForeColor=Color.White,FlatStyle=FlatStyle.Flat};
+ void ShowGuide(){
+  using(var box=new Form{Text="說明  ·  Ledger Stream",Font=Font,StartPosition=FormStartPosition.CenterParent,
+   ClientSize=new Size(865,575),MinimumSize=new Size(560,340),ShowInTaskbar=false,BackColor=Color.White,Padding=new Padding(14)}){
+   var top=new Panel{Dock=DockStyle.Top,Height=46};
+   var search=new TextBox{Dock=DockStyle.Right,Width=255};
+   var title=new Label{Dock=DockStyle.Fill,Text="快捷鍵與滑鼠操作",ForeColor=Color.Teal,AutoEllipsis=true};
+   var prompt=new Label{Dock=DockStyle.Right,Width=95,Text="搜尋說明",TextAlign=ContentAlignment.TopCenter};
+   top.Controls.Add(title);top.Controls.Add(prompt);top.Controls.Add(search);
+   var list=new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,RowHeadersVisible=false,AllowUserToAddRows=false,AllowUserToDeleteRows=false,
+    AllowUserToResizeRows=false,AutoSizeRowsMode=DataGridViewAutoSizeRowsMode.AllCells,AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.Fill,
+    BackgroundColor=Color.White,BorderStyle=BorderStyle.None,CellBorderStyle=DataGridViewCellBorderStyle.SingleHorizontal,
+    GridColor=Color.FromArgb(224,233,235),SelectionMode=DataGridViewSelectionMode.FullRowSelect,MultiSelect=false,EnableHeadersVisualStyles=false};
+   list.ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(222,237,240);
+   list.ColumnHeadersHeight=31;
+   list.DefaultCellStyle.WrapMode=DataGridViewTriState.True;
+   list.DefaultCellStyle.Padding=new Padding(5,6,3,6);
+   list.DefaultCellStyle.SelectionBackColor=Color.FromArgb(12,117,126);
+   list.AlternatingRowsDefaultCellStyle.BackColor=Color.FromArgb(245,249,249);
+   list.Columns.Add("where","使用位置");list.Columns.Add("key","按鍵或操作");list.Columns.Add("action","功能");
+   foreach(DataGridViewColumn c in list.Columns){c.SortMode=DataGridViewColumnSortMode.NotSortable;c.FillWeight=new[]{17,33,50}[c.Index];}
+   Action refresh=()=>{
+    list.Rows.Clear();
+    string term=search.Text.Replace(" ","");
+    foreach(var item in Guide)if(String.Join(" ",item).Replace(" ","").IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0)list.Rows.Add(item);
+    title.Text=list.Rows.Count==0?"找不到符合的操作":"快捷鍵與滑鼠操作   ·   "+list.Rows.Count+" 項";
+    list.ClearSelection();
+   };
+   var bottom=new Panel{Dock=DockStyle.Bottom,Height=44,Padding=new Padding(0,9,0,0)};
+   var close=new Button{Text="關閉   Esc",DialogResult=DialogResult.Cancel,Dock=DockStyle.Right,Width=112};
+   bottom.Controls.Add(new Label{Text="請先點選對應的表格或輸入框，再使用快捷鍵。",Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,AutoEllipsis=true});
+   bottom.Controls.Add(close);
+   box.Controls.Add(list);box.Controls.Add(top);box.Controls.Add(bottom);box.CancelButton=close;
+   search.TextChanged+=(s,e)=>refresh();refresh();box.ActiveControl=search;
+   if(testing)box.Shown+=(s,e)=>box.BeginInvoke(new Action(()=>{
+    bool ok=list.Rows.Count==Guide.Length;
+    search.Text="ctrl+f";ok&=list.Rows.Count==1;
+    search.Text="復原";ok&=list.Rows.Count>=2;
+    search.Clear();ok&=list.Rows.Count==Guide.Length;
+    box.DialogResult=ok?DialogResult.OK:DialogResult.Abort;
+   }));
+   var result=box.ShowDialog(this);
+   if(testing&&result!=DialogResult.OK)throw new Exception("help search");
+  }
+ }
  TabControl tabs;
  TabPage searchTab;
  TextBox query=new TextBox{Width=210};
@@ -586,6 +674,11 @@ class Ledger : Form {
  volatile bool cancelled;
  bool finding;
  protected override bool ProcessCmdKey(ref Message msg,Keys key){
+  if(key==(Keys.Shift|Keys.Enter)&&grid.Focused&&grid.CurrentCell!=null){
+   int row=Math.Max(0,Position()-1);
+   grid.CurrentCell=grid[grid.CurrentCell.ColumnIndex,row];return true;
+  }
+  if(key==Keys.F1){ShowGuide();return true;}
   if(key==Keys.Escape&&finding){cancelled=true;return true;}
   if(!busy&&(key==(Keys.Control|Keys.F)||key==Keys.F3||key==(Keys.Shift|Keys.F3))){
    tabs.SelectedTab=searchTab;
@@ -644,7 +737,7 @@ class Ledger : Form {
   if(busy)status.Text="查詢目前顯示的資料中… 按 Esc 取消";
  }
  Ledger(){
-  Text="Ledger Stream 2.1   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
+  Text="Ledger Stream 2.2   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
   BackColor=Color.FromArgb(243,247,249);
   status.Height=29;status.Padding=new Padding(8,4,0,0);
   Controls.Add(grid);Controls.Add(stats);
@@ -676,7 +769,10 @@ class Ledger : Form {
    e.Handled=true;
   };
   grid.ColumnHeadersDefaultCellStyle.Padding=new Padding(0,0,16,0);
-  Controls.Add(detail);
+  var detailBar=new Panel{Dock=DockStyle.Top,Height=33,BackColor=Color.White};
+  detail.Dock=DockStyle.Fill;
+  detailBar.Controls.Add(detail);detailBar.Controls.Add(helpButton);Controls.Add(detailBar);
+  helpButton.Click+=(s,e)=>ShowGuide();
   grid.CellValueNeeded+=(s,e)=>e.Value=Cell(e.RowIndex,e.ColumnIndex);
   grid.CurrentCellChanged+=(s,e)=>{
    var c=grid.CurrentCell;
@@ -810,10 +906,22 @@ class Ledger : Form {
   if(n>=205){
    Application.EnableVisualStyles();
    using(var ui=new Ledger()){
-    var handle=ui.Handle;ui.LoadView(p,r,null,false);
+    ui.ShowInTaskbar=false;ui.StartPosition=FormStartPosition.Manual;ui.Location=new Point(-30000,-30000);ui.Show();
+    if(!ui.helpButton.Visible||ui.helpButton.Width<80)throw new Exception("help visibility");
+    ui.helpButton.PerformClick();ui.Hide();
+    ui.LoadView(p,r,null,false);
     while(ui.busy){Application.DoEvents();System.Threading.Thread.Sleep(10);}
     if(ui.hits!=(n+1)/2||ui.grid.Rows.Count!=ui.hits)throw new Exception("preview");
+    ui.grid.CheckMove(Keys.Enter,4,2,1);
+    ui.grid.CheckMove(Keys.Tab,3,3,1);
+    ui.grid.CheckMove(Keys.Control|Keys.Home,0,0,1);
+    ui.grid.CheckMove(Keys.Control|Keys.End,(int)ui.hits-1,4,1);
+    ui.grid.CheckMove(Keys.Control|Keys.Right,3,4,1);
+    Console.WriteLine("PASS grid navigation");
     ui.Go(100);
+    var keyMessage=new Message();
+    if(!ui.ProcessCmdKey(ref keyMessage,Keys.F1)||ui.Position()!=100)throw new Exception("F1");
+    Console.WriteLine("PASS help button F1 search close position");ui.Hide();
     if((string)ui.grid.Rows[100].Cells[0].Value!="00000200")throw new Exception("page");
     ui.Go((int)ui.hits-1);
     if(ui.grid.CurrentCell.RowIndex!=ui.hits-1)throw new Exception("end");
@@ -871,7 +979,7 @@ class Ledger : Form {
   dir=Path.Combine(args.Length>0?Path.GetTempPath():dir,Guid.NewGuid().ToString());Directory.CreateDirectory(dir);
   try{
    home=Path.Combine(args.Length>0?dir:Path.GetDirectoryName(dir),"AutosaveV2");Directory.CreateDirectory(home);
-   if(args.Length>0){testing=true;Test(int.Parse(args[0]));return;}
+   if(args.Length>0){testing=true;try{Test(int.Parse(args[0]));}catch(Exception ex){Console.WriteLine(ex);Environment.ExitCode=1;}return;}
    using(var guard=new System.Threading.Mutex(false,"Local\\LedgerStreamV2")){
     try{if(!guard.WaitOne(0)){MessageBox.Show("已開啟工作台");return;}}catch(System.Threading.AbandonedMutexException){}
    Application.EnableVisualStyles();Application.Run(new Ledger());}
