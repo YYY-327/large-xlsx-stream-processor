@@ -1,0 +1,8 @@
+data/input/*
+data/backup/*
+data/output/*
+!data/input/.gitkeep
+!data/backup/.gitkeep
+!data/output/.gitkeep
+__pycache__/
+*.pyc
