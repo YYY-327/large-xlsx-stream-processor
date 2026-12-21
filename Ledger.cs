@@ -185,11 +185,222 @@ class Ledger : Form {
    Part(z,"[Content_Types].xml",types+"</Types>");
   }
  }
+ class Edit {
+  public int row,col;
+  public object value;
+  public long Key {get{return ((long)row<<32)+(uint)col;}}
+ }
+ class Session {
+  public string file;
+  public Edit[] changes;
+  public Rule[] filters;
+  public int position;
+  public string original;
+ }
+ static string home;
+ static string Marker {get{return Path.Combine(home,"last.json");}}
+ static long Key(int row,int col){return ((long)row<<32)+(uint)col;}
+ Dictionary<long,Edit> edits=new Dictionary<long,Edit>(),previous;
+ List<int> ids=new List<int>();
+ string saved,original;
+ bool dirtyFilter;
+ Label stats=new Label{Dock=DockStyle.Bottom,Height=26,Padding=new Padding(8,3,0,0),BackColor=Color.FromArgb(222,237,240)};
+ Timer timer=new Timer{Interval=110};
+ static void Atomic(string path,string text){
+  string tmp=path+".tmp";
+  File.WriteAllText(tmp,text,new UTF8Encoding(false));
+  if(File.Exists(path))File.Replace(tmp,path,null);else File.Move(tmp,path);
+ }
+ void Persist(string path,Dictionary<long,Edit> changes,Rule filter,int position,string origin){
+  string next=saved,prior=saved;
+  if(prior==null&&File.Exists(Marker)){
+   try{prior=json.Deserialize<Session>(File.ReadAllText(Marker)).file;}catch(ArgumentException){}
+  }
+  if(path!=current||saved==null){
+   next=Guid.NewGuid().ToString("N")+".jsonl";
+   File.Copy(path,Path.Combine(home,next));
+  }
+  try{
+   Atomic(Marker,json.Serialize(new Session{file=next,changes=changes.Values.ToArray(),filters=filter.conditions,position=position,original=origin}));
+  }catch(Exception ex){
+   if(next!=saved)File.Delete(Path.Combine(home,next));
+   throw new IOException("無法寫入自動存檔，這次變更未套用。請確認磁碟空間與權限。"+home+"  "+ex.Message);
+  }
+  saved=next;
+  Guid former;
+  if(prior!=null&&prior!=next&&Guid.TryParseExact(Path.GetFileNameWithoutExtension(prior),"N",out former)&&prior==former.ToString("N")+".jsonl"){
+   try{File.Delete(Path.Combine(home,prior));}catch(IOException){}catch(UnauthorizedAccessException){}
+  }
+ }
+ bool ReplaceSession(){
+  return !File.Exists(Marker)||MessageBox.Show("匯入成功後會取代上次自動存檔。需要留存的資料請先完整備份。","取代工作進度？",MessageBoxButtons.OKCancel)==DialogResult.OK;
+ }
+ void Resume(){
+  if(!File.Exists(Marker))throw new Exception("尚無自動存檔");
+  var state=json.Deserialize<Session>(File.ReadAllText(Marker));
+  Guid id;
+  if(!Guid.TryParseExact(Path.GetFileNameWithoutExtension(state.file),"N",out id)||state.file!=id.ToString("N")+".jsonl")throw new Exception("存檔名稱錯誤");
+  var map=state.changes.ToDictionary(e=>e.Key);
+  LoadView(NewFile(),new Rule{conditions=state.filters},Read(Path.Combine(home,state.file)),false,map,state.position,state.original);
+ }
+ IEnumerable<object[]> Rows(string path,Dictionary<long,Edit> changes){
+  int i=-1;
+  foreach(var row in Read(path)){
+   if(++i>0&&changes.Count>0){
+    for(int j=0;j<row.Length;j++){
+     Edit e;if(changes.TryGetValue(Key(i,j),out e))row[j]=e.value;
+    }
+   }
+   yield return row;
+  }
+ }
+ bool VisibleRow(int i){return i==0||ids.BinarySearch(i)>=0;}
+ int Position(){return grid.CurrentCell==null?0:grid.CurrentCell.RowIndex;}
+ void Commit(List<Edit> list){
+  if(busy||current==null)throw new Exception("目前無法編輯");
+  var next=new Dictionary<long,Edit>(edits);
+  foreach(var item in list)next[item.Key]=item;
+  if(next.Count>50000)throw new Exception("累計編輯超過五萬格，請先完整備份並還原，或使用批次分類");
+  Persist(current,next,active,Position(),original);
+  previous=edits;edits=next;grid.Invalidate();timer.Stop();timer.Start();
+  dirtyFilter|=active.conditions!=null;
+  status.Text=Summary();
+  if(grid.CurrentCell!=null)detail.Text=grid.CurrentCell.OwningColumn.HeaderText+"   │   "+Cell(Position(),grid.CurrentCell.ColumnIndex);
+ }
+ void Undo(){
+  if(previous!=null){
+   Persist(current,previous,active,Position(),original);
+   var old=edits;edits=previous;previous=old;grid.Invalidate();Stats();status.Text=Summary();if(grid.CurrentCell!=null)detail.Text=grid.CurrentCell.OwningColumn.HeaderText+"   │   "+Cell(Position(),grid.CurrentCell.ColumnIndex);
+  }else if(undo!=null)LoadView(undo,new Rule(),null,true,undoEdits,0,undoOrigin);
+ }
+ Dictionary<long,Edit> undoEdits;
+ string undoOrigin;
+ Edit Change(int row,int col,string text){
+  if(text.Length>32767)throw new Exception("超過 Excel 儲存格文字長度");
+  object v=text;
+  if(text=="")v=null;
+  else if(text.StartsWith("'"))v=text.Substring(1);
+  else if(Numeric(row,col)){
+   decimal d;if(!decimal.TryParse(text,out d))throw new Exception("數值格式錯誤，文字請加前導單引號");
+   v=d;
+  }
+  return new Edit{row=ids[row],col=col,value=v};
+ }
+ bool Numeric(int row,int col){
+  Edit e;
+  if(edits.TryGetValue(Key(ids[row],col),out e))return e.value!=null&&!(e.value is string||e.value is bool);
+  return Raw(row,col)[0]=='N';
+ }
+ List<Edit> ParsePaste(string text,int row,int display){
+  var cols=grid.Columns.Cast<DataGridViewColumn>().OrderBy(c=>c.DisplayIndex).ToArray();
+  var list=new List<Edit>();
+  var parts=new List<string>();var item=new StringBuilder();bool quoted=false;
+  text=text.Replace("\r\n","\n").Replace('\r','\n');
+  if(!text.EndsWith("\n"))text+="\n";
+  for(int i=0;i<text.Length;i++){
+   char ch=text[i];
+   if(ch=='"'&&quoted){
+    if(i+1<text.Length&&text[i+1]=='"'){item.Append('"');i++;}
+    else quoted=false;
+   }else if(ch=='"'&&!quoted&&item.Length==0)quoted=true;
+   else if(!quoted&&(ch=='\t'||ch=='\n')){
+    parts.Add(item.ToString());item.Clear();
+    if(ch=='\n'){
+     if(row>=hits||display+parts.Count>cols.Length)throw new Exception("貼上範圍超出目前結果，未修改");
+     for(int j=0;j<parts.Count;j++)list.Add(Change(row,cols[display+j].Index,parts[j]));
+     if(list.Count>50000)throw new Exception("請分批貼上");
+     row++;parts.Clear();
+    }
+   }else item.Append(ch);
+  }
+  if(quoted)throw new Exception("引號未成對");
+  return list;
+ }
+ void Paste(){
+  if(grid.CurrentCell==null||!Clipboard.ContainsText())return;
+  var list=ParsePaste(Clipboard.GetText(),Position(),grid.CurrentCell.OwningColumn.DisplayIndex);
+  if(list.Count>0&&MessageBox.Show("依顯示順序覆寫 "+list.Count+" 格，略過隱藏列。","貼上",MessageBoxButtons.OKCancel)==DialogResult.OK)Commit(list);
+ }
+ void Stats(){
+  timer.Stop();if(busy||reader==null)return;
+  decimal sum=0;int n=0;
+  try{
+   foreach(DataGridViewCell c in grid.SelectedCells){
+    decimal d;
+    if(Numeric(c.RowIndex,c.ColumnIndex)&&decimal.TryParse(Cell(c.RowIndex,c.ColumnIndex),out d)){sum+=d;n++;}
+   }
+   stats.Text=String.Format("選取 {0:N0} 格     數值 {1:N0} 筆     加總 {2:#,##0.########}     平均 {3}",grid.SelectedCells.Count,n,sum,n==0?"—":(sum/n).ToString("#,##0.########"));
+  }catch(OverflowException){stats.Text="超出可統計範圍";}
+ }
+ string Summary(){
+  var rules=active.conditions??new Rule[0];
+  return String.Format("符合 {0:N0} / {1:N0} 筆   ·   已自動儲存   ",hits,total)+(dirtyFilter?"已保留編輯前的可見列，按重新篩選更新   ":"")+String.Join("  且  ",rules.Select(r=>grid.Columns[r.field].HeaderText+" "+(r.values!=null?r.values.Length+" 個值":op.Items[r.op]+" "+r.term)));
+ }
+ void Filter(Rule r){
+  Require();
+  var all=(active.conditions??new Rule[0]).Where(x=>x.field!=r.field).ToList();
+  if(r.op!=0||r.values!=null)all.Add(r);
+  LoadView(current,new Rule{conditions=all.Count==0?null:all.ToArray()},null,false);
+ }
+ void Dropdown(int col){
+  if(busy||current==null)return;
+  field.SelectedIndex=col;
+  var menu=new ContextMenuStrip();
+  menu.Items.Add("清除此欄篩選",null,(s,e)=>Filter(new Rule{field=col}));
+  menu.Items.Add("勾選欄位值…",null,(s,e)=>Choices(col));
+  for(int i=1;i<op.Items.Count;i++){
+   int k=i;
+   menu.Items.Add(op.Items[k].ToString(),null,(s,e)=>{
+    op.SelectedIndex=k;
+    if(k==4)Filter(new Rule{field=col,op=k});
+    else{term.Focus();term.SelectAll();}
+   });
+  }
+  menu.Closed+=(s,e)=>BeginInvoke(new Action(menu.Dispose));
+  menu.Show(Cursor.Position);
+ }
+ void Choices(int col){
+  var values=new HashSet<string>();
+  var others=(active.conditions??new Rule[0]).Where(x=>x.field!=col).ToArray();
+  Run(()=>{
+   foreach(var row in Rows(current,edits).Skip(1)){
+    if(others.All(r=>r.Match(row)))values.Add(Convert.ToString(row[col]));
+    if(values.Count>5000)throw new Exception("不同值超過 5,000 個，請改用包含或開始於");
+   }
+  },()=>{
+   status.Text=Summary();
+   using(var dialog=new Form{Text=grid.Columns[col].HeaderText,Size=new Size(390,470),StartPosition=FormStartPosition.CenterParent}){
+    var list=new CheckedListBox{Dock=DockStyle.Fill,CheckOnClick=true,HorizontalScrollbar=true};
+    var ok=new Button{Text="套用勾選",Dock=DockStyle.Bottom,Height=35,DialogResult=DialogResult.OK};
+    var old=(active.conditions??new Rule[0]).FirstOrDefault(x=>x.field==col);
+    var sorted=values.OrderBy(x=>x).ToArray();
+    foreach(string v in sorted)list.Items.Add(v==""?"（空白）":v,old!=null&&old.values!=null&&old.values.Contains(v));
+    dialog.Controls.Add(list);dialog.Controls.Add(ok);
+    if(dialog.ShowDialog(this)==DialogResult.OK&&list.CheckedIndices.Count>0)
+     Filter(new Rule{field=col,values=list.CheckedIndices.Cast<int>().Select(i=>sorted[i]).ToArray()});
+   }
+  });
+ }
+ void Freeze(bool on){
+  var c=grid.CurrentCell;if(c==null)return;
+  var cols=grid.Columns.Cast<DataGridViewColumn>().OrderBy(x=>x.DisplayIndex).ToArray();
+  int end=on?c.OwningColumn.DisplayIndex:-1;
+  if(cols.Take(end+1).Sum(x=>x.Width)>grid.ClientSize.Width-grid.RowHeadersWidth-120){MessageBox.Show("請保留可捲動欄位空間");return;}
+  foreach(var x in cols.Reverse())x.Frozen=false;
+  foreach(var x in cols.Take(end+1))x.Frozen=true;
+ }
  class Rule{
+  public string[] values;
+  HashSet<string> lookup;
+  public Rule[] conditions;
+  [System.Web.Script.Serialization.ScriptIgnore] public Func<int,bool> visible;
+
   public int field,op,a,b,math;
   public string term,name,label;
   public bool Match(object[] r){
+   if(conditions!=null)return conditions.All(x=>x.Match(r));
    string s=Convert.ToString(r[field]);
+   if(values!=null)return (lookup??(lookup=new HashSet<string>(values))).Contains(s);
    switch(op){
     case 0:return true;
     case 1:return s.IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0;
@@ -208,7 +419,7 @@ class Ledger : Form {
      if(k<0)k=r.Length;
      if(math>0&&k<r.Length)throw new Exception("運算請指定新欄名");
     }
-    bool hit=n>0&&Match(r);
+    bool hit=n>0&&(visible==null?Match(r):visible((int)n));
     if(k==r.Length)Array.Resize(ref r,k+1);
     if(n==0)r[k]=name;
     if(hit){
@@ -264,11 +475,11 @@ class Ledger : Form {
   btn.Click+=(s,e)=>{try{action();}catch(Exception ex){Error(ex);}};
   line.Controls.Add(btn);
  }
- void Error(Exception ex){status.Text="操作失敗";MessageBox.Show(ex.Message,"請確認資料");}
+ void Error(Exception ex){if(testing){Console.WriteLine(ex);Environment.Exit(1);}status.Text="操作失敗，請確認存檔與資料";MessageBox.Show(ex.Message,"請確認資料");}
  void Progress(long n){BeginInvoke(new Action(()=>status.Text="處理中  "+n.ToString("N0")+" 筆"));}
  async void Run(Action work,Action done){
-  busy=true;panel.Enabled=false;status.Text="處理中…";
-  try{await Task.Run(work);done();}catch(Exception e){Error(e);}finally{busy=false;panel.Enabled=true;}
+  busy=true;grid.Enabled=false;tabs.Enabled=false;status.Text="處理中…";
+  try{await Task.Run(work);done();}catch(Exception e){Error(e);}finally{busy=false;grid.Enabled=true;tabs.Enabled=true;timer.Start();}
  }
  const int Block=32;
  BinaryReader reader;
@@ -277,6 +488,11 @@ class Ledger : Form {
  NumericUpDown jump=new NumericUpDown{Width=105,Minimum=1,Maximum=Int32.MaxValue,ThousandsSeparator=true};
  Label detail=new Label{Dock=DockStyle.Top,Height=29,AutoEllipsis=true,BackColor=Color.White,Padding=new Padding(6,4,0,0)};
  string Cell(int row,int col){
+  if(reader==null||row<0||row>=hits||col<0)return "";
+  Edit e;if(edits.TryGetValue(Key(ids[row],col),out e))return Convert.ToString(e.value);
+  return Raw(row,col).Substring(1);
+ }
+ string Raw(int row,int col){
   if(reader==null||row<0||row>=hits||col<0)return "";
   int key=row/Block;
   string[][] block;
@@ -309,20 +525,25 @@ class Ledger : Form {
   return 108;
  }
  void Require(){if(current==null)throw new Exception("請先匯入資料");}
- void LoadView(string path,Rule filter,IEnumerable<object[]> source,bool back){
+ void LoadView(string path,Rule filter,IEnumerable<object[]> source,bool back,Dictionary<long,Edit> restored=null,int pos=0,string origin=null){
+  var map=restored??(path==current?edits:new Dictionary<long,Edit>());
+  var visible=new List<int>();
+  if(path==current)origin=original;
   string temp=NewFile();var offsets=new List<long>();long h=0,t=0;object[] cols=null;
   Run(()=>{
    try{
    if(source!=null)Save(path,source,Progress);
    using(var f=new BinaryWriter(new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536))){
-    foreach(var r in Read(path)){
+    foreach(var r in Rows(path,map)){
      if(cols==null){cols=r;continue;}
      if(++t%5000==0)Progress(t);
      if(!filter.Match(r))continue;
+     visible.Add((int)t);
      if(h++%Block==0)offsets.Add(f.BaseStream.Position);
-     foreach(object v in r)f.Write(Convert.ToString(v));
+     foreach(object v in r)f.Write((v==null||v is string||v is bool?"T":"N")+Convert.ToString(v));
     }
    }
+   Persist(path,map,filter,pos,origin);
    }catch{File.Delete(temp);if(source!=null)File.Delete(path);throw;}
   },()=>{
    grid.RowCount=0;detail.Text="";
@@ -330,6 +551,7 @@ class Ledger : Form {
    reader=null;cache.Clear();order.Clear();
    if(path!=current){
     if(!back&&undo!=null)File.Delete(undo);
+    undoEdits=edits;undoOrigin=original;previous=null;
     undo=current;current=path;
     var widths=grid.Columns.Cast<DataGridViewColumn>().ToDictionary(c=>c.HeaderText,c=>c.Width);
     grid.Columns.Clear();
@@ -338,10 +560,13 @@ class Ledger : Form {
     op.SelectedIndex=0;term.Clear();
    }
    if(view!=null)File.Delete(view);
+   original=origin;ids=visible;edits=map;dirtyFilter=false;
    view=temp;active=filter;pages=offsets;hits=h;total=t;reader=new BinaryReader(File.OpenRead(view));
    jump.Maximum=Math.Max(1,hits);jump.Value=1;
    grid.RowCount=(int)hits;
-   status.Text=String.Format("符合 {0:N0} / 全部 {1:N0} 筆     {2}    ·    點欄名選篩選欄位，拖動欄名可調整順序",hits,total,active.op==0?"全部資料":"篩選中 · "+grid.Columns[active.field].HeaderText+" "+op.Items[active.op]+" "+active.term);
+   if(pos>0)Go(pos);
+   status.Text=Summary();
+   foreach(DataGridViewColumn c in grid.Columns)c.HeaderCell.Style.BackColor=(filter.conditions??new Rule[0]).Any(r=>r.field==c.Index)?Color.LightSeaGreen:Color.FromArgb(222,237,240);
   });
  }
  void Output(bool backup,bool selected){
@@ -349,28 +574,69 @@ class Ledger : Form {
   var dlg=new SaveFileDialog{Filter=backup?"完整備份|*.jsonl":"Excel|*.xlsx",FileName=backup?"完整備份":selected?"篩選結果":"整理結果"};
   if(dlg.ShowDialog()!=DialogResult.OK)return;
   string dest=dlg.FileName,tmp=dest+"."+Guid.NewGuid()+".tmp";
-  if(String.Equals(dest,input,StringComparison.OrdinalIgnoreCase))throw new Exception("請另存新檔");
+  if(String.Equals(dest,original,StringComparison.OrdinalIgnoreCase)||String.Equals(dest,input,StringComparison.OrdinalIgnoreCase))throw new Exception("請另存新檔");
   Run(()=>{
    try{
-    if(backup)File.Copy(current,tmp);
-    else Export(tmp,Read(current).Where((r,i)=>!selected||i==0||active.Match(r)),Progress);
+    if(backup)Save(tmp,Rows(current,edits),Progress);
+    else Export(tmp,Rows(current,edits).Where((r,i)=>!selected||VisibleRow(i)),Progress);
     if(File.Exists(dest))File.Replace(tmp,dest,null);else File.Move(tmp,dest);
    }finally{File.Delete(tmp);}
   },()=>status.Text="已儲存 "+dest);
  }
+ TabControl tabs;
  Ledger(){
-  Text="Ledger Stream 1.1   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
-  Controls.Add(grid);Controls.Add(detail);
+  Text="Ledger Stream 2.0   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
+  BackColor=Color.FromArgb(243,247,249);
+  status.Height=29;status.Padding=new Padding(8,4,0,0);
+  Controls.Add(grid);Controls.Add(stats);
+  grid.SelectionMode=DataGridViewSelectionMode.CellSelect;
+  grid.ClipboardCopyMode=DataGridViewClipboardCopyMode.EnableWithoutHeaderText;
+  grid.DefaultCellStyle.SelectionBackColor=Color.FromArgb(12,117,126);
+  grid.SelectionChanged+=(s,e)=>{timer.Stop();timer.Start();};
+  timer.Tick+=(s,e)=>Stats();
+  grid.CellDoubleClick+=(s,e)=>{
+   if(e.RowIndex<0||e.ColumnIndex<0||busy)return;
+   using(var box=new Form{Text="編輯  ·  "+grid.Columns[e.ColumnIndex].HeaderText,Size=new Size(520,175),StartPosition=FormStartPosition.CenterParent}){
+    var inputBox=new TextBox{Dock=DockStyle.Fill,Multiline=true,Text=Cell(e.RowIndex,e.ColumnIndex),Font=Font};
+    var ok=new Button{Dock=DockStyle.Bottom,Text="儲存變更",Height=36,DialogResult=DialogResult.OK};
+    box.Controls.Add(inputBox);box.Controls.Add(ok);box.AcceptButton=ok;
+    if(box.ShowDialog(this)==DialogResult.OK)try{Commit(new List<Edit>{Change(e.RowIndex,e.ColumnIndex,inputBox.Text)});}catch(Exception ex){Error(ex);}
+   }
+  };
+  grid.KeyDown+=(s,e)=>{
+   if(!e.Control||busy)return;
+   try{
+    if(e.KeyCode==Keys.V){e.SuppressKeyPress=true;Paste();}
+    if(e.KeyCode==Keys.Z){e.SuppressKeyPress=true;Undo();}
+   }catch(Exception ex){Error(ex);}
+  };
+  grid.CellPainting+=(s,e)=>{
+   if(e.RowIndex!=-1||e.ColumnIndex<0)return;
+   e.Paint(e.ClipBounds,DataGridViewPaintParts.All);
+   TextRenderer.DrawText(e.Graphics,"▾",Font,new Point(e.CellBounds.Right-19,e.CellBounds.Top+5),Color.Teal);
+   e.Handled=true;
+  };
+  grid.ColumnHeadersDefaultCellStyle.Padding=new Padding(0,0,16,0);
+  Controls.Add(detail);
   grid.CellValueNeeded+=(s,e)=>e.Value=Cell(e.RowIndex,e.ColumnIndex);
   grid.CurrentCellChanged+=(s,e)=>{
    var c=grid.CurrentCell;
    if(c!=null)detail.Text=grid.Columns[c.ColumnIndex].HeaderText+"   │   "+Cell(c.RowIndex,c.ColumnIndex);
   };
-  grid.ColumnHeaderMouseClick+=(s,e)=>{if(e.ColumnIndex>=0)field.SelectedIndex=e.ColumnIndex;};
-  Disposed+=(s,e)=>{if(reader!=null)reader.Dispose();};
+
+  Disposed+=(s,e)=>{timer.Dispose();if(reader!=null)reader.Dispose();};
   Controls.Add(panel);Controls.Add(status);
   grid.AlternatingRowsDefaultCellStyle.BackColor=Color.FromArgb(239,247,247);
-  Line("01   工作表",sheet,"標題列",header);
+  tabs=new TabControl{Dock=DockStyle.Top,Height=87,SizeMode=TabSizeMode.Fixed,ItemSize=new Size(135,30)};
+  Controls.Remove(panel);Controls.Add(tabs);
+  Action<string> tab=title=>{
+   var page=new TabPage(title){BackColor=BackColor,AutoScroll=true};
+   tabs.TabPages.Add(page);
+   panel=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,WrapContents=false,Padding=new Padding(4)};
+   page.Controls.Add(panel);
+  };
+  tab("檔案與接續");
+  Line("工作表",sheet,"標題列",header);
   Button("選擇 XLSX",()=>{
    var d=new OpenFileDialog{Filter="Excel|*.xlsx"};if(d.ShowDialog()!=DialogResult.OK)return;
    using(var z=ZipFile.OpenRead(d.FileName)){
@@ -378,34 +644,48 @@ class Ledger : Form {
     input=d.FileName;sheet.Items.Clear();sheet.Items.AddRange(names);sheet.SelectedIndex=0;status.Text=input+"   請確認工作表並按匯入";
    }
   });
-  Button("匯入",()=>{if(sheet.SelectedIndex<0)throw new Exception("請選擇 XLSX");LoadView(NewFile(),new Rule(),Excel(input,sheet.Text,(int)header.Value),false);});
+  Button("匯入",()=>{if(sheet.SelectedIndex<0)throw new Exception("請選擇 XLSX");if(!ReplaceSession())return;LoadView(NewFile(),new Rule(),Excel(input,sheet.Text,(int)header.Value),false,null,0,input);});
   Button("還原 JSONL",()=>{
-   var d=new OpenFileDialog{Filter="完整備份|*.jsonl"};if(d.ShowDialog()==DialogResult.OK)LoadView(NewFile(),new Rule(),Read(d.FileName),false);
+   var d=new OpenFileDialog{Filter="完整備份|*.jsonl"};if(d.ShowDialog()==DialogResult.OK&&ReplaceSession())LoadView(NewFile(),new Rule(),Read(d.FileName),false);
   });
-  Line("02   篩選",field,op,term);
+  Button("接續上次",Resume);
+  tab("篩選");
+  var filterTab=tabs.TabPages[1];
+  grid.ColumnHeaderMouseClick+=(s,e)=>{if(e.ColumnIndex>=0){tabs.SelectedTab=filterTab;Dropdown(e.ColumnIndex);}};
+  Line("條件",field,op,term);
   Button("套用篩選",()=>{
    Require();decimal val;
    if(op.SelectedIndex>=5&&!decimal.TryParse(term.Text,out val))throw new Exception("請輸入數字");
-   LoadView(current,new Rule{field=field.SelectedIndex,op=op.SelectedIndex,term=term.Text},null,false);
+   Filter(new Rule{field=field.SelectedIndex,op=op.SelectedIndex,term=term.Text});
   });
-  Button("清除",()=>{Require();op.SelectedIndex=0;term.Clear();LoadView(current,new Rule(),null,false);});
-  Line("03   寫入欄名",name,math,label,a,b);
+  Button("重新篩選",()=>{Require();LoadView(current,active,null,false);});
+  Button("全部清除",()=>{Require();op.SelectedIndex=0;term.Clear();LoadView(current,new Rule(),null,false);});
+  tab("批次分類與計算");
+  Line("寫入欄名",name,math,label,a,b);
   Action toggle=()=>{label.Visible=math.SelectedIndex==0;a.Visible=b.Visible=math.SelectedIndex!=0;};math.SelectedIndexChanged+=(s,e)=>toggle();toggle();
   Button("套用至符合列",()=>{
    Require();if(name.Text.Trim()==""||hits==0)throw new Exception("請輸入欄名並確認符合筆數");
-   var r=new Rule{field=active.field,op=active.op,term=active.term,name=name.Text.Trim(),label=label.Text,math=math.SelectedIndex,a=a.SelectedIndex,b=b.SelectedIndex};
+   var r=new Rule{visible=VisibleRow,field=active.field,op=active.op,term=active.term,name=name.Text.Trim(),label=label.Text,math=math.SelectedIndex,a=a.SelectedIndex,b=b.SelectedIndex};
    bool exists=field.Items.Contains(r.name);
    if(!exists&&field.Items.Cast<string>().Any(c=>String.Equals(c,r.name,StringComparison.OrdinalIgnoreCase)))throw new Exception("已有同名欄位，請確認大小寫");
    if(MessageBox.Show((exists?"覆寫":"新增")+r.name+"，依目前顯示結果處理 "+hits+" 筆，完成後清除篩選。","確認批次修改",MessageBoxButtons.OKCancel)!=DialogResult.OK)return;
-   LoadView(NewFile(),new Rule(),r.Apply(Read(current)),false);
+   LoadView(NewFile(),new Rule(),r.Apply(Rows(current,edits)),false,null,0,original);
   });
-  Button("復原／重做",()=>{if(undo!=null)LoadView(undo,new Rule(),null,true);});
-  Line("04   前往第",jump,"筆");
+  tab("編輯與檢視");
+  Line("前往第",jump,"筆");
+  Button("復原／重做",Undo);
+  Button("貼上",Paste);
+  Button("凍結至選取欄",()=>Freeze(true));Button("解除凍結",()=>Freeze(false));
   Button("跳至",()=>Go((int)jump.Value-1));
   jump.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){Go((int)jump.Value-1);e.SuppressKeyPress=true;}};
   Button("首筆",()=>Go(0));Button("末筆",()=>Go((int)hits-1));
+  tab("匯出與備份");Line("另存新檔");
   Button("完整備份",()=>Output(true,false));Button("匯出全部 XLSX",()=>Output(false,false));Button("匯出符合列",()=>Output(false,true));
-  FormClosing+=(s,e)=>{e.Cancel=busy||current!=null&&MessageBox.Show("關閉後清除暫存。是否已完成備份並離開？","結束",MessageBoxButtons.YesNo)!=DialogResult.Yes;};
+  status.Text=File.Exists(Marker)?"已有本機進度，按「接續上次」開啟。匯入會取代上次進度。":"請先選擇 XLSX 或還原備份";
+  FormClosing+=(s,e)=>{
+   e.Cancel=busy;
+   if(!busy&&current!=null)try{Persist(current,edits,active,Position(),original);}catch(Exception ex){Error(ex);e.Cancel=true;}
+  };
  }
  static IEnumerable<object[]> Sample(int n){
   yield return new object[]{"編號","摘要","借方","貸方","摘要"};
@@ -438,6 +718,7 @@ class Ledger : Form {
    ui.Hide();
   }
  }
+ static void Wait(Ledger ui){while(ui.busy){Application.DoEvents();System.Threading.Thread.Sleep(10);}}
  static void Test(int n){
   if(n<0){WideTest(-n);return;}
   string x=NewFile(),y=NewFile(),p=NewFile(),q=NewFile();
@@ -463,7 +744,7 @@ class Ledger : Form {
    if((string)row[0]!=(j-1).ToString("D8")||!(bool)row[4]||(j%2==1?(decimal)row[5]!=70.25m:row.Length!=5))throw new Exception();
   }
   if(j!=n)throw new Exception();
-  if(n>=201){
+  if(n>=205){
    Application.EnableVisualStyles();
    using(var ui=new Ledger()){
     var handle=ui.Handle;ui.LoadView(p,r,null,false);
@@ -480,17 +761,45 @@ class Ledger : Form {
     }
     Console.WriteLine("1000 lookups ms "+watch.ElapsedMilliseconds);
     if(ui.cache.Count>8)throw new Exception("cache");
+    ui.LoadView(p,new Rule{conditions=new[]{new Rule{field=1,values=new[]{"租金 & <央北>"}},new Rule{field=2,op=5,term="100"}}},null,false);
+    Wait(ui);
+    if(ui.hits!=(n+1)/2)throw new Exception("AND");
+    ui.Commit(ui.ParsePaste("32.4\t10\r\n42\t20\r\n",0,2));
+    var check=ui.Rows(p,ui.edits).Take(4).ToArray();
+    if((decimal)check[1][2]!=32.4m||(decimal)check[2][2]!=100.25m||(decimal)check[3][2]!=42m)throw new Exception("paste");
+    ui.Undo();if(ui.Cell(0,2)!="100.25")throw new Exception("undo");ui.Undo();
+    ui.Resume();Wait(ui);
+    if(ui.hits!=(n+1)/2-2||ui.edits.Count!=4)throw new Exception("restore");
+    ui.Go(0);ui.Freeze(true);
+    if(!ui.grid.Columns[0].Frozen)throw new Exception("freeze");
+    ui.Freeze(false);
+    ui.grid.CurrentCell=ui.grid[2,0];ui.Stats();
+    if(!ui.stats.Text.Contains("100.25"))throw new Exception("stats");
+    ui.grid.Columns[3].DisplayIndex=1;
+    var moved=ui.ParsePaste("7\t文字\r\n\t第二筆",0,1);
+    if(moved[0].col!=3||moved[1].col!=1||moved[2].value!=null)throw new Exception("column order");
+    var batch=new Rule{name="類別",label="租金",visible=ui.VisibleRow};
+    string merge=NewFile();
+    Save(merge,batch.Apply(ui.Rows(ui.current,ui.edits)),log);
+    var first=Read(merge).Take(6).ToArray();
+    if(first[1][5]!=null||first[2][5]!=null||(string)first[5][5]!="租金"||Convert.ToDecimal(first[1][2])!=32.4m)throw new Exception("batch visible only");
+    Export(NewFile(),Read(merge),log);
+    Console.WriteLine("PASS filters paste undo resume freeze stats reordered columns batch export");
    }
   }
   File.AppendAllText(q,"broken");
   try{Read(q).Count();throw new Exception("invalid backup accepted");}catch(Exception e){if(e.Message!="備份筆數錯誤")throw;}
   Console.WriteLine("PASS "+j+" peak MB "+System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64/1048576);
  }
+ static bool testing;
  [STAThread] static void Main(string[] args){
-  dir=Path.Combine(dir,Guid.NewGuid().ToString());Directory.CreateDirectory(dir);
+  dir=Path.Combine(args.Length>0?Path.GetTempPath():dir,Guid.NewGuid().ToString());Directory.CreateDirectory(dir);
   try{
-   if(args.Length>0){Test(int.Parse(args[0]));return;}
-   Application.EnableVisualStyles();Application.Run(new Ledger());
+   home=Path.Combine(args.Length>0?dir:Path.GetDirectoryName(dir),"AutosaveV2");Directory.CreateDirectory(home);
+   if(args.Length>0){testing=true;Test(int.Parse(args[0]));return;}
+   using(var guard=new System.Threading.Mutex(false,"Local\\LedgerStreamV2")){
+    try{if(!guard.WaitOne(0)){MessageBox.Show("已開啟工作台");return;}}catch(System.Threading.AbandonedMutexException){}
+   Application.EnableVisualStyles();Application.Run(new Ledger());}
   }finally{Directory.Delete(dir,true);}
  }
 }
