@@ -342,6 +342,12 @@ partial class Ledger {
   try{Report(layout,input,dup,log).ToArray();throw new Exception("duplicate");}catch(Exception ex){if(!ex.Message.Contains("重複"))throw;}
   layout.Fields=new[]{new Spec{Role="加總",Left="借方",Right="貸方",Kind="數字",Op="減"}};
   if((decimal)Report(layout,Sample(n),null,log).Last()[0]!=70.25m*n)throw new Exception("total");
+  layout.Fields[0].Op="除";layout.Fields[0].Right="0";
+  try{Report(layout,input,null,log).ToArray();throw new Exception("zero denominator");}catch(Exception ex){if(!ex.Message.Contains("第 1 筆"))throw;}
+  layout.Fields=new[]{new Spec{Role="中間",Left="借方",Right="貸方",Title="淨額",Kind="數字",Op="減"},new Spec{Role="平均",Left="淨額",Kind="數字",Op="原值",Title="平均淨額"}};
+  if((decimal)Report(layout,input,null,log).Last()[0]!=80.25m/3)throw new Exception("calculated average");
+  var backup=NewFile();Save(backup,Report(layout,input,null,log),log);
+  if(Convert.ToDecimal(Read(backup).Last()[0])!=26.75m)throw new Exception("json");
   Console.WriteLine("PASS pivot null zero lookup duplicates template xlsx total "+n+" peak MB "+System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64/1048576);
  }
 }

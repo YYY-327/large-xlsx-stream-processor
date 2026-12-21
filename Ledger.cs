@@ -981,7 +981,7 @@ partial class Ledger : Form {
   dir=Path.Combine(args.Length>0?Path.GetTempPath():dir,Guid.NewGuid().ToString());Directory.CreateDirectory(dir);
   try{
    home=Path.Combine(args.Length>0?dir:Path.GetDirectoryName(dir),"AutosaveV2");Directory.CreateDirectory(home);
-   if(args.Length>0){testing=true;try{Test(int.Parse(args[0]));}catch(Exception ex){Console.WriteLine(ex);Environment.ExitCode=1;}return;}
+   if(args.Length>0){testing=true;try{if(args[0]=="reports")ReportTest(100000);else Test(int.Parse(args[0]));}catch(Exception ex){Console.WriteLine(ex);Environment.ExitCode=1;}return;}
    using(var guard=new System.Threading.Mutex(false,"Local\\LedgerStreamV2")){
     try{if(!guard.WaitOne(0)){MessageBox.Show("已開啟工作台");return;}}catch(System.Threading.AbandonedMutexException){}
    Application.EnableVisualStyles();Application.Run(new Ledger());}

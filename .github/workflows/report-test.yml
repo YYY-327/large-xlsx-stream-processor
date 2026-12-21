@@ -7,10 +7,14 @@ permissions:
 jobs:
   test:
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - shell: cmd
-        run: call Start.cmd test 100000 <nul
+      - name: Test reporting on 100000 rows
+        shell: cmd
+        run: call Start.cmd test reports <nul
+      - name: Desktop regression
+        shell: cmd
+        run: call Start.cmd test 1000 <nul
