@@ -1,0 +1,16 @@
+name: Windows report tests
+on:
+  push:
+    branches: [dev/report-designer]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: cmd
+        run: call Start.cmd test 100000 <nul

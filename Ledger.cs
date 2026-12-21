@@ -12,7 +12,7 @@ using System.Windows.Forms;
 using System.Drawing;
 using System.Threading.Tasks;
 
-class Ledger : Form {
+partial class Ledger : Form {
  static JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=Int32.MaxValue};
  static string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LedgerStream");
  static string NewFile(){return Path.Combine(dir,Guid.NewGuid()+".jsonl");}
@@ -737,7 +737,7 @@ class Ledger : Form {
   if(busy)status.Text="查詢目前顯示的資料中… 按 Esc 取消";
  }
  Ledger(){
-  Text="Ledger Stream 2.2   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
+  Text="Ledger Stream 2.3   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
   BackColor=Color.FromArgb(243,247,249);
   status.Height=29;status.Padding=new Padding(8,4,0,0);
   Controls.Add(grid);Controls.Add(stats);
@@ -841,6 +841,7 @@ class Ledger : Form {
   tab("匯出與備份");Line("另存新檔");
   Button("完整備份",()=>Output(true,false));Button("匯出全部 XLSX",()=>Output(false,false));Button("匯出符合列",()=>Output(false,true));
   status.Text=File.Exists(Marker)?"已有本機進度，按「接續上次」開啟。匯入會取代上次進度。":"請先選擇 XLSX 或還原備份";
+  tab("報表中心");Line("報表範本與欄位設定");Button("設計報表",Design);
   FormClosing+=(s,e)=>{
    e.Cancel=busy;
    if(!busy&&current!=null)try{Persist(current,edits,active,Position(),original);}catch(Exception ex){Error(ex);e.Cancel=true;}
@@ -879,6 +880,7 @@ class Ledger : Form {
  }
  static void Wait(Ledger ui){while(ui.busy){Application.DoEvents();System.Threading.Thread.Sleep(10);}}
  static void Test(int n){
+  if(n>0)ReportTest(n);
   if(n<0){WideTest(-n);return;}
   string x=NewFile(),y=NewFile(),p=NewFile(),q=NewFile();
   Action<long> log=i=>{};
