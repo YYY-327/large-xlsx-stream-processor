@@ -10,3 +10,7 @@ drop_here/*
 !drop_here/.gitkeep
 __pycache__/
 *.pyc
+
+*.xlsx
+*.jsonl
+*.exe
