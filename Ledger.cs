@@ -497,13 +497,7 @@ class Ledger : Form {
   int key=row/Block;
   string[][] block;
   if(!cache.TryGetValue(key,out block)){
-   reader.BaseStream.Position=pages[key];
-   block=new string[Math.Min(Block,hits-key*Block)][];
-   for(int i=0;i<block.Length;i++){
-    var values=new string[grid.ColumnCount];
-    for(int j=0;j<values.Length;j++)values[j]=reader.ReadString();
-    block[i]=values;
-   }
+   block=ReadBlock(reader,key,grid.ColumnCount);
    if(order.Count>=8)cache.Remove(order.Dequeue());
    cache.Add(key,block);order.Enqueue(key);
   }
@@ -557,6 +551,7 @@ class Ledger : Form {
     grid.Columns.Clear();
     foreach(string c in cols){int i=grid.Columns.Add("c"+grid.Columns.Count,c);grid.Columns[i].Width=widths.ContainsKey(c)?widths[c]:WidthFor(c);grid.Columns[i].SortMode=DataGridViewColumnSortMode.NotSortable;}
     foreach(var c in new[]{field,a,b}){int old=c.SelectedIndex;c.Items.Clear();c.Items.AddRange(cols);c.SelectedIndex=Math.Max(0,Math.Min(old,cols.Length-1));}
+    scope.Items.Clear();scope.Items.Add("全部欄位");scope.Items.AddRange(cols);scope.SelectedIndex=0;
     op.SelectedIndex=0;term.Clear();
    }
    if(view!=null)File.Delete(view);
@@ -584,8 +579,72 @@ class Ledger : Form {
   },()=>status.Text="已儲存 "+dest);
  }
  TabControl tabs;
+ TabPage searchTab;
+ TextBox query=new TextBox{Width=210};
+ ComboBox scope=Box("全部欄位");
+ CheckBox exact=new CheckBox{Text="完全相符",AutoSize=true};
+ volatile bool cancelled;
+ bool finding;
+ protected override bool ProcessCmdKey(ref Message msg,Keys key){
+  if(key==Keys.Escape&&finding){cancelled=true;return true;}
+  if(!busy&&(key==(Keys.Control|Keys.F)||key==Keys.F3||key==(Keys.Shift|Keys.F3))){
+   tabs.SelectedTab=searchTab;
+   if(key==(Keys.Control|Keys.F)||query.Text.Length==0){query.Focus();query.SelectAll();}
+   else FindNext((key&Keys.Shift)!=0);
+   return true;
+  }
+  return base.ProcessCmdKey(ref msg,key);
+ }
+ string[][] ReadBlock(BinaryReader source,int key,int width){
+  source.BaseStream.Position=pages[key];
+  var block=new string[Math.Min(Block,hits-key*Block)][];
+  for(int i=0;i<block.Length;i++){
+   var values=new string[width];
+   for(int j=0;j<width;j++)values[j]=source.ReadString();
+   block[i]=values;
+  }
+  return block;
+ }
+ long Locate(string term,bool whole,int[] cols,int width,long start,int step){
+  long count=hits*cols.Length;
+  int loaded=-1;string[][] data=null;
+  using(var source=new BinaryReader(File.OpenRead(view))){
+   for(long n=0;n<count;n++){
+    if(cancelled)return -1;
+    long index=(start+n*step+count)%count;
+    int row=(int)(index/cols.Length),col=cols[index%cols.Length];
+    int key=row/Block;
+    if(loaded!=key){data=ReadBlock(source,key,width);loaded=key;}
+    Edit e;
+    string value=edits.TryGetValue(Key(ids[row],col),out e)?Convert.ToString(e.value):data[row%Block][col].Substring(1);
+    if(whole?String.Equals(value,term,StringComparison.OrdinalIgnoreCase):value.IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0)return index;
+   }
+  }
+  return -1;
+ }
+ void FindNext(bool reverse){
+  if(busy)return;
+  if(hits==0){status.Text="目前沒有可查詢的資料";return;}
+  string text=query.Text;
+  if(text.Length==0){query.Focus();status.Text="請輸入查詢文字";return;}
+  int width=grid.ColumnCount,step=reverse?-1:1;
+  var cols=scope.SelectedIndex>0?new[]{scope.SelectedIndex-1}:grid.Columns.Cast<DataGridViewColumn>().OrderBy(c=>c.DisplayIndex).Select(c=>c.Index).ToArray();
+  int pos=grid.CurrentCell==null?-1:Array.IndexOf(cols,grid.CurrentCell.ColumnIndex);
+  long start=(long)Position()*cols.Length+(pos<0?0:pos+step);
+  bool whole=exact.Checked;long result=-1;
+  cancelled=false;finding=true;
+  Run(()=>{try{result=Locate(text,whole,cols,width,start,step);}finally{finding=false;}},()=>{
+   if(result<0){status.Text=(cancelled?"已取消查詢":"目前範圍找不到「"+text+"」")+"   ·   "+Summary();return;}
+   int row=(int)(result/cols.Length),col=cols[result%cols.Length];
+   grid.ClearSelection();
+   grid.CurrentCell=grid[col,row];grid.CurrentCell.Selected=true;
+   grid.FirstDisplayedScrollingRowIndex=Math.Max(0,row-3);
+   status.Text=String.Format("找到第 {0:N0} 筆   ·   {1}   ·   F3 下一個，Shift+F3 上一個     ",row+1,grid.Columns[col].HeaderText)+Summary();
+  });
+  if(busy)status.Text="查詢目前顯示的資料中… 按 Esc 取消";
+ }
  Ledger(){
-  Text="Ledger Stream 2.0   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
+  Text="Ledger Stream 2.1   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
   BackColor=Color.FromArgb(243,247,249);
   status.Height=29;status.Padding=new Padding(8,4,0,0);
   Controls.Add(grid);Controls.Add(stats);
@@ -660,6 +719,10 @@ class Ledger : Form {
   });
   Button("重新篩選",()=>{Require();LoadView(current,active,null,false);});
   Button("全部清除",()=>{Require();op.SelectedIndex=0;term.Clear();LoadView(current,new Rule(),null,false);});
+  tab("查詢  Ctrl+F");searchTab=tabs.TabPages[tabs.TabPages.Count-1];
+  Line("目前顯示列",scope,query,exact);
+  Button("上一個",()=>FindNext(true));Button("下一個",()=>FindNext(false));
+  query.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){e.SuppressKeyPress=true;FindNext(e.Shift);}};
   tab("批次分類與計算");
   Line("寫入欄名",name,math,label,a,b);
   Action toggle=()=>{label.Visible=math.SelectedIndex==0;a.Visible=b.Visible=math.SelectedIndex!=0;};math.SelectedIndexChanged+=(s,e)=>toggle();toggle();
@@ -767,6 +830,18 @@ class Ledger : Form {
     ui.Commit(ui.ParsePaste("32.4\t10\r\n42\t20\r\n",0,2));
     var check=ui.Rows(p,ui.edits).Take(4).ToArray();
     if((decimal)check[1][2]!=32.4m||(decimal)check[2][2]!=100.25m||(decimal)check[3][2]!=42m)throw new Exception("paste");
+    ui.query.Text="32.4";ui.scope.SelectedIndex=3;ui.exact.Checked=true;
+    ui.FindNext(false);Wait(ui);
+    if(ui.Position()!=0||ui.grid.CurrentCell.ColumnIndex!=2)throw new Exception("edit find");
+    ui.query.Text="100.25";ui.FindNext(true);Wait(ui);
+    if(ui.Position()!=ui.hits-1)throw new Exception("previous");
+    ui.FindNext(false);Wait(ui);
+    if(ui.Position()!=2||ui.hits!=(n+1)/2)throw new Exception("next filtered");
+    ui.query.Text="=測試";ui.scope.SelectedIndex=0;ui.FindNext(false);Wait(ui);
+    if(ui.Position()!=2||!ui.status.Text.Contains("找不到"))throw new Exception("hidden");
+    ui.query.Text="央北";ui.exact.Checked=false;ui.FindNext(false);Wait(ui);
+    if(ui.grid.CurrentCell.ColumnIndex!=1||ui.Position()!=3)throw new Exception("contains");
+    Console.WriteLine("PASS search edits scope reverse wrap hidden partial");
     ui.Undo();if(ui.Cell(0,2)!="100.25")throw new Exception("undo");ui.Undo();
     ui.Resume();Wait(ui);
     if(ui.hits!=(n+1)/2-2||ui.edits.Count!=4)throw new Exception("restore");
