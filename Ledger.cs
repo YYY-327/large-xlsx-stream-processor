@@ -232,11 +232,27 @@ class Ledger : Form {
  TextBox term=new TextBox(),name=new TextBox{Text="分類"},label=new TextBox{Width=180};
  NumericUpDown header=new NumericUpDown{Minimum=1,Maximum=1048576,Width=70};
  Label status=new Label{Dock=DockStyle.Bottom,Height=38,Text="請選擇 XLSX 或還原備份"};
- DataGridView grid=new DataGridView{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,BackgroundColor=Color.White,RowHeadersWidth=80};
+ sealed class Grid:DataGridView{
+  public Grid(){
+   DoubleBuffered=true;VirtualMode=true;AllowUserToOrderColumns=true;
+   AllowUserToResizeRows=false;AutoSizeColumnsMode=DataGridViewAutoSizeColumnsMode.None;
+   ColumnHeadersHeightSizeMode=DataGridViewColumnHeadersHeightSizeMode.DisableResizing;
+   ColumnHeadersHeight=30;RowTemplate.Height=25;
+   EnableHeadersVisualStyles=false;ColumnHeadersDefaultCellStyle.BackColor=Color.FromArgb(222,237,240);
+   GridColor=Color.FromArgb(218,226,230);
+  }
+  protected override void OnRowPostPaint(DataGridViewRowPostPaintEventArgs e){
+   base.OnRowPostPaint(e);
+   TextRenderer.DrawText(e.Graphics,(e.RowIndex+1).ToString("N0"),Font,
+    new Rectangle(2,e.RowBounds.Y,RowHeadersWidth-7,e.RowBounds.Height),Color.DimGray,
+    TextFormatFlags.Right|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
+  }
+ }
+ Grid grid=new Grid{Dock=DockStyle.Fill,ReadOnly=true,AllowUserToAddRows=false,BackgroundColor=Color.White,RowHeadersWidth=80};
  FlowLayoutPanel panel=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,FlowDirection=FlowDirection.TopDown,WrapContents=false};
  FlowLayoutPanel line;
  string input,current,undo,view;
- List<long> pages=new List<long>();long hits,total;int page;bool busy;
+ List<long> pages=new List<long>();long hits,total;bool busy;
  Rule active=new Rule();
  void Line(params object[] controls){
   line=new FlowLayoutPanel{AutoSize=true,WrapContents=false};
@@ -254,18 +270,43 @@ class Ledger : Form {
   busy=true;panel.Enabled=false;status.Text="處理中…";
   try{await Task.Run(work);done();}catch(Exception e){Error(e);}finally{busy=false;panel.Enabled=true;}
  }
- void ShowPage(){
-  grid.Rows.Clear();
-  if(pages.Count>0)using(var f=File.OpenRead(view)){
-   f.Position=pages[page];
-   using(var reader=new StreamReader(f)){
-    for(int i=0;i<100;i++){
-     string s=reader.ReadLine();if(s==null)break;
-     grid.Rows[grid.Rows.Add(json.Deserialize<object[]>(s))].HeaderCell.Value=(page*100+i+1).ToString();
-    }
+ const int Block=32;
+ BinaryReader reader;
+ Dictionary<int,string[][]> cache=new Dictionary<int,string[][]>();
+ Queue<int> order=new Queue<int>();
+ NumericUpDown jump=new NumericUpDown{Width=105,Minimum=1,Maximum=Int32.MaxValue,ThousandsSeparator=true};
+ Label detail=new Label{Dock=DockStyle.Top,Height=29,AutoEllipsis=true,BackColor=Color.White,Padding=new Padding(6,4,0,0)};
+ string Cell(int row,int col){
+  if(reader==null||row<0||row>=hits||col<0)return "";
+  int key=row/Block;
+  string[][] block;
+  if(!cache.TryGetValue(key,out block)){
+   reader.BaseStream.Position=pages[key];
+   block=new string[Math.Min(Block,hits-key*Block)][];
+   for(int i=0;i<block.Length;i++){
+    var values=new string[grid.ColumnCount];
+    for(int j=0;j<values.Length;j++)values[j]=reader.ReadString();
+    block[i]=values;
    }
+   if(order.Count>=8)cache.Remove(order.Dequeue());
+   cache.Add(key,block);order.Enqueue(key);
   }
-  status.Text=String.Format("符合 {0:N0} / 全部 {1:N0} 筆     第 {2} / {3} 頁     {4}",hits,total,pages.Count==0?0:page+1,pages.Count,active.op==0?"全部資料":"篩選中 · "+grid.Columns[active.field].HeaderText+" "+op.Items[active.op]+" "+active.term);
+  return block[row%Block][col];
+ }
+ void Go(int row){
+  if(hits==0)return;
+  row=Math.Max(0,Math.Min((int)hits-1,row));
+  grid.FirstDisplayedScrollingRowIndex=row;
+  grid.CurrentCell=grid[grid.CurrentCell==null?0:grid.CurrentCell.ColumnIndex,row];
+  grid.Focus();
+ }
+ static int WidthFor(string title){
+  string s=title.Replace(" ","").Replace("　","");
+  if(s=="摘要"||s.Contains("備註"))return 360;
+  if(s=="月"||s=="日"||s=="年份"||s=="種類")return 60;
+  if(s.Contains("傳票"))return 140;
+  if(s.Contains("用途")||s.Contains("計畫別"))return 180;
+  return 108;
  }
  void Require(){if(current==null)throw new Exception("請先匯入資料");}
  void LoadView(string path,Rule filter,IEnumerable<object[]> source,bool back){
@@ -273,27 +314,34 @@ class Ledger : Form {
   Run(()=>{
    try{
    if(source!=null)Save(path,source,Progress);
-   using(var f=new StreamWriter(temp,false,new UTF8Encoding(false),65536)){
+   using(var f=new BinaryWriter(new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536))){
     foreach(var r in Read(path)){
      if(cols==null){cols=r;continue;}
      if(++t%5000==0)Progress(t);
      if(!filter.Match(r))continue;
-     if(h++%100==0){f.Flush();offsets.Add(f.BaseStream.Position);}
-     f.WriteLine(json.Serialize(r));
+     if(h++%Block==0)offsets.Add(f.BaseStream.Position);
+     foreach(object v in r)f.Write(Convert.ToString(v));
     }
    }
    }catch{File.Delete(temp);if(source!=null)File.Delete(path);throw;}
   },()=>{
+   grid.RowCount=0;detail.Text="";
+   if(reader!=null)reader.Dispose();
+   reader=null;cache.Clear();order.Clear();
    if(path!=current){
     if(!back&&undo!=null)File.Delete(undo);
     undo=current;current=path;
+    var widths=grid.Columns.Cast<DataGridViewColumn>().ToDictionary(c=>c.HeaderText,c=>c.Width);
     grid.Columns.Clear();
-    foreach(string c in cols){int i=grid.Columns.Add("c"+grid.Columns.Count,c);grid.Columns[i].SortMode=DataGridViewColumnSortMode.NotSortable;}
+    foreach(string c in cols){int i=grid.Columns.Add("c"+grid.Columns.Count,c);grid.Columns[i].Width=widths.ContainsKey(c)?widths[c]:WidthFor(c);grid.Columns[i].SortMode=DataGridViewColumnSortMode.NotSortable;}
     foreach(var c in new[]{field,a,b}){int old=c.SelectedIndex;c.Items.Clear();c.Items.AddRange(cols);c.SelectedIndex=Math.Max(0,Math.Min(old,cols.Length-1));}
     op.SelectedIndex=0;term.Clear();
    }
    if(view!=null)File.Delete(view);
-   view=temp;active=filter;pages=offsets;hits=h;total=t;page=0;ShowPage();
+   view=temp;active=filter;pages=offsets;hits=h;total=t;reader=new BinaryReader(File.OpenRead(view));
+   jump.Maximum=Math.Max(1,hits);jump.Value=1;
+   grid.RowCount=(int)hits;
+   status.Text=String.Format("符合 {0:N0} / 全部 {1:N0} 筆     {2}    ·    點欄名選篩選欄位，拖動欄名可調整順序",hits,total,active.op==0?"全部資料":"篩選中 · "+grid.Columns[active.field].HeaderText+" "+op.Items[active.op]+" "+active.term);
   });
  }
  void Output(bool backup,bool selected){
@@ -311,8 +359,16 @@ class Ledger : Form {
   },()=>status.Text="已儲存 "+dest);
  }
  Ledger(){
-  Text="Ledger Stream   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;AutoScroll=true;
-  Controls.Add(grid);Controls.Add(panel);Controls.Add(status);
+  Text="Ledger Stream 1.1   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
+  Controls.Add(grid);Controls.Add(detail);
+  grid.CellValueNeeded+=(s,e)=>e.Value=Cell(e.RowIndex,e.ColumnIndex);
+  grid.CurrentCellChanged+=(s,e)=>{
+   var c=grid.CurrentCell;
+   if(c!=null)detail.Text=grid.Columns[c.ColumnIndex].HeaderText+"   │   "+Cell(c.RowIndex,c.ColumnIndex);
+  };
+  grid.ColumnHeaderMouseClick+=(s,e)=>{if(e.ColumnIndex>=0)field.SelectedIndex=e.ColumnIndex;};
+  Disposed+=(s,e)=>{if(reader!=null)reader.Dispose();};
+  Controls.Add(panel);Controls.Add(status);
   grid.AlternatingRowsDefaultCellStyle.BackColor=Color.FromArgb(239,247,247);
   Line("01   工作表",sheet,"標題列",header);
   Button("選擇 XLSX",()=>{
@@ -334,7 +390,7 @@ class Ledger : Form {
   });
   Button("清除",()=>{Require();op.SelectedIndex=0;term.Clear();LoadView(current,new Rule(),null,false);});
   Line("03   寫入欄名",name,math,label,a,b);
-  Action toggle=()=>{label.Visible=math.SelectedIndex==0;a.Visible=b.Visible=!label.Visible;};math.SelectedIndexChanged+=(s,e)=>toggle();toggle();
+  Action toggle=()=>{label.Visible=math.SelectedIndex==0;a.Visible=b.Visible=math.SelectedIndex!=0;};math.SelectedIndexChanged+=(s,e)=>toggle();toggle();
   Button("套用至符合列",()=>{
    Require();if(name.Text.Trim()==""||hits==0)throw new Exception("請輸入欄名並確認符合筆數");
    var r=new Rule{field=active.field,op=active.op,term=active.term,name=name.Text.Trim(),label=label.Text,math=math.SelectedIndex,a=a.SelectedIndex,b=b.SelectedIndex};
@@ -344,9 +400,10 @@ class Ledger : Form {
    LoadView(NewFile(),new Rule(),r.Apply(Read(current)),false);
   });
   Button("復原／重做",()=>{if(undo!=null)LoadView(undo,new Rule(),null,true);});
-  Line("04   預覽");
-  Button("上一頁",()=>{if(page>0){page--;ShowPage();}});
-  Button("下一頁",()=>{if(page+1<pages.Count){page++;ShowPage();}});
+  Line("04   前往第",jump,"筆");
+  Button("跳至",()=>Go((int)jump.Value-1));
+  jump.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Enter){Go((int)jump.Value-1);e.SuppressKeyPress=true;}};
+  Button("首筆",()=>Go(0));Button("末筆",()=>Go((int)hits-1));
   Button("完整備份",()=>Output(true,false));Button("匯出全部 XLSX",()=>Output(false,false));Button("匯出符合列",()=>Output(false,true));
   FormClosing+=(s,e)=>{e.Cancel=busy||current!=null&&MessageBox.Show("關閉後清除暫存。是否已完成備份並離開？","結束",MessageBoxButtons.YesNo)!=DialogResult.Yes;};
  }
@@ -354,7 +411,35 @@ class Ledger : Form {
   yield return new object[]{"編號","摘要","借方","貸方","摘要"};
   for(int i=0;i<n;i++)yield return new object[]{i.ToString("D8"),i%2==0?"租金 & <央北>":"=測試",100.25m,30,true};
  }
+ static IEnumerable<object[]> Wide(int n){
+  yield return Enumerable.Range(0,22).Select(i=>i==8?"摘 要":"欄"+i).ToArray();
+  for(int i=0;i<n;i++){
+   object[] row=new object[22];
+   for(int j=0;j<22;j++)row[j]=j==8?(object)("新北市 租金及管理費 測試用摘要 "+i):i+j;
+   yield return row;
+  }
+ }
+ static void WideTest(int n){
+  Application.EnableVisualStyles();
+  using(var ui=new Ledger()){
+   ui.ShowInTaskbar=false;ui.StartPosition=FormStartPosition.Manual;ui.Location=new Point(-30000,-30000);ui.Show();
+   ui.LoadView(NewFile(),new Rule(),Wide(n),false);
+   while(ui.busy){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+   if(ui.hits!=n||ui.grid.Columns[8].Width!=360)throw new Exception("wide");
+   var watch=System.Diagnostics.Stopwatch.StartNew();
+   for(int i=0;i<100;i++){
+    int row=(int)(i*7919L%n);
+    ui.grid.FirstDisplayedScrollingRowIndex=row;
+    ui.grid.HorizontalScrollingOffset=i%2==0?0:850;
+    ui.grid.Refresh();
+    if(ui.Cell(row,21)!=(row+21).ToString())throw new Exception("wide seek");
+   }
+   Console.WriteLine("PASS wide "+n+" x22, 100 scroll+refresh ms "+watch.ElapsedMilliseconds+" peak MB "+System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64/1048576);
+   ui.Hide();
+  }
+ }
  static void Test(int n){
+  if(n<0){WideTest(-n);return;}
   string x=NewFile(),y=NewFile(),p=NewFile(),q=NewFile();
   Action<long> log=i=>{};
   string sample=NewFile();
@@ -383,10 +468,18 @@ class Ledger : Form {
    using(var ui=new Ledger()){
     var handle=ui.Handle;ui.LoadView(p,r,null,false);
     while(ui.busy){Application.DoEvents();System.Threading.Thread.Sleep(10);}
-    if(ui.hits!=(n+1)/2||ui.grid.Rows.Count!=100)throw new Exception("preview");
-    ui.page=1;ui.ShowPage();
-    if((string)ui.grid.Rows[0].Cells[0].Value!="00000200")throw new Exception("page");
-    ui.Hide();
+    if(ui.hits!=(n+1)/2||ui.grid.Rows.Count!=ui.hits)throw new Exception("preview");
+    ui.Go(100);
+    if((string)ui.grid.Rows[100].Cells[0].Value!="00000200")throw new Exception("page");
+    ui.Go((int)ui.hits-1);
+    if(ui.grid.CurrentCell.RowIndex!=ui.hits-1)throw new Exception("end");
+    var watch=System.Diagnostics.Stopwatch.StartNew();
+    for(int i=0;i<1000;i++){
+     int row=(int)(i*7919L%ui.hits);
+     if(ui.Cell(row,0)!=(2*row).ToString("D8"))throw new Exception("seek");
+    }
+    Console.WriteLine("1000 lookups ms "+watch.ElapsedMilliseconds);
+    if(ui.cache.Count>8)throw new Exception("cache");
    }
   }
   File.AppendAllText(q,"broken");
