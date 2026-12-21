@@ -68,7 +68,7 @@ partial class Ledger {
   public bool Two(){return new[]{"加","減","乘","除"}.Contains(Op);}
   public string Caption(){return String.IsNullOrWhiteSpace(Title)?Left:Title;}
  }
- public class Layout {
+ public new class Layout {
   public int Version=1;
   public Spec[] Fields;
   public string Key,Return;
@@ -310,12 +310,21 @@ partial class Ledger {
       foreach(var row in sample.Skip(1))preview.Rows.Add(row);
       info.Text="已檢查全部輸入，報表共 "+count.ToString("N0")+" 筆，預覽前 100 筆。";
      }else info.Text="已輸出 "+dest;
-    }catch(Exception ex){info.Text=ex.Message;MessageBox.Show(dialog,ex.Message,"無法產出報表");}
+    }catch(Exception ex){if(testing)throw;info.Text=ex.Message;MessageBox.Show(dialog,ex.Message,"無法產出報表");}
     finally{working=false;bar.Enabled=bottom.Enabled=refBar.Enabled=table.Enabled=true;if(temp!=null&&File.Exists(temp))try{File.Delete(temp);}catch(IOException){}}
    };
    bottom.Controls.Add(filtered);
    foreach(string mode in new[]{"預覽","XLSX","JSONL"})add(bottom,mode=="預覽"?mode:"匯出 "+mode,()=>execute(mode));
-   dialog.ShowDialog(this);
+   if(testing){
+    dialog.ShowInTaskbar=false;dialog.StartPosition=FormStartPosition.Manual;dialog.Location=new Point(-30000,-30000);
+    dialog.Show();
+    put(new Spec{Role="加總",Left="借方",Right="貸方",Op="減",Kind="數字",Title="淨額"});
+    table.EndEdit();
+    execute("預覽");
+    while(working){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+    if(preview.RowCount!=1||Convert.ToDecimal(preview[0,0].Value)!=70.25m*total)throw new Exception("preview mismatch");
+    dialog.Hide();
+   }else dialog.ShowDialog(this);
   }
  }
  static void ReportTest(int n){

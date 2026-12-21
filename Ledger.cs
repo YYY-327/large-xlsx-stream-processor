@@ -910,10 +910,14 @@ partial class Ledger : Form {
    using(var ui=new Ledger()){
     ui.ShowInTaskbar=false;ui.StartPosition=FormStartPosition.Manual;ui.Location=new Point(-30000,-30000);ui.Show();
     if(!ui.helpButton.Visible||ui.helpButton.Width<80)throw new Exception("help visibility");
+    Console.WriteLine("Opening help");
     ui.helpButton.PerformClick();ui.Hide();
+    Console.WriteLine("Loading view");
     ui.LoadView(p,r,null,false);
     while(ui.busy){Application.DoEvents();System.Threading.Thread.Sleep(10);}
     if(ui.hits!=(n+1)/2||ui.grid.Rows.Count!=ui.hits)throw new Exception("preview");
+    Console.WriteLine("Opening designer");
+    ui.Design();Console.WriteLine("PASS designer preview");
     ui.grid.CheckMove(Keys.Enter,4,2,1);
     ui.grid.CheckMove(Keys.Tab,3,3,1);
     ui.grid.CheckMove(Keys.Control|Keys.Home,0,0,1);
@@ -981,7 +985,11 @@ partial class Ledger : Form {
   dir=Path.Combine(args.Length>0?Path.GetTempPath():dir,Guid.NewGuid().ToString());Directory.CreateDirectory(dir);
   try{
    home=Path.Combine(args.Length>0?dir:Path.GetDirectoryName(dir),"AutosaveV2");Directory.CreateDirectory(home);
-   if(args.Length>0){testing=true;try{if(args[0]=="reports")ReportTest(100000);else Test(int.Parse(args[0]));}catch(Exception ex){Console.WriteLine(ex);Environment.ExitCode=1;}return;}
+   if(args.Length>0){testing=true;
+    Application.ThreadException+=(s,e)=>{Console.WriteLine(e.Exception);Environment.Exit(1);};
+    var watchdog=new System.Threading.Thread(()=>{System.Threading.Thread.Sleep(60000);Console.WriteLine("Test timeout");Environment.Exit(1);});
+    watchdog.IsBackground=true;watchdog.Start();
+    try{if(args[0]=="reports")ReportTest(100000);else Test(int.Parse(args[0]));}catch(Exception ex){Console.WriteLine(ex);Environment.ExitCode=1;}return;}
    using(var guard=new System.Threading.Mutex(false,"Local\\LedgerStreamV2")){
     try{if(!guard.WaitOne(0)){MessageBox.Show("已開啟工作台");return;}}catch(System.Threading.AbandonedMutexException){}
    Application.EnableVisualStyles();Application.Run(new Ledger());}
