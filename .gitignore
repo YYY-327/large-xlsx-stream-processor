@@ -1,8 +1,12 @@
 data/input/*
+data/input_archive/*
 data/backup/*
 data/output/*
+drop_here/*
 !data/input/.gitkeep
+!data/input_archive/.gitkeep
 !data/backup/.gitkeep
 !data/output/.gitkeep
+!drop_here/.gitkeep
 __pycache__/
 *.pyc
