@@ -1,7 +1,7 @@
 name: Windows report tests
 on:
   push:
-    branches: [dev/report-designer]
+    branches: [dev/report-designer, dev/ai-collaboration]
 permissions:
   contents: read
 jobs:
@@ -9,12 +9,15 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 4
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Test reporting on 100000 rows
         shell: cmd
         run: call Start.cmd test reports <nul
+      - name: AI collaboration and rollback
+        shell: cmd
+        run: call Start.cmd test ai <nul
       - name: Desktop regression
         shell: cmd
         run: call Start.cmd test 1000 <nul

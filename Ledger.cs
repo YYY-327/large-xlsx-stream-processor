@@ -585,6 +585,7 @@ partial class Ledger : Form {
   },()=>status.Text="已儲存 "+dest);
  }
  static readonly string[][] Guide={
+  new[]{"AI 協作中心","匯出 → 回傳 → 預覽","只分享勾選欄位，套用前檢查差異，已有值一律保留"},
   new[]{"主視窗","F1","開啟快捷鍵說明"},
   new[]{"主視窗","Ctrl + F","切換至查詢，選取查詢框中的文字"},
   new[]{"查詢","F3 ／ Shift + F3","找下一個 ／ 上一個。沒有關鍵字時開啟查詢框"},
@@ -737,7 +738,7 @@ partial class Ledger : Form {
   if(busy)status.Text="查詢目前顯示的資料中… 按 Esc 取消";
  }
  Ledger(){
-  Text="Ledger Stream 2.3   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
+  Text="Ledger Stream 2.4   /   大量資料工作台";Font=new Font("Microsoft JhengHei UI",10);Width=1200;Height=780;MinimumSize=new Size(1020,500);
   BackColor=Color.FromArgb(243,247,249);
   status.Height=29;status.Padding=new Padding(8,4,0,0);
   Controls.Add(grid);Controls.Add(stats);
@@ -782,7 +783,7 @@ partial class Ledger : Form {
   Disposed+=(s,e)=>{timer.Dispose();if(reader!=null)reader.Dispose();};
   Controls.Add(panel);Controls.Add(status);
   grid.AlternatingRowsDefaultCellStyle.BackColor=Color.FromArgb(239,247,247);
-  tabs=new TabControl{Dock=DockStyle.Top,Height=87,SizeMode=TabSizeMode.Fixed,ItemSize=new Size(135,30)};
+  tabs=new TabControl{Dock=DockStyle.Top,Height=87,SizeMode=TabSizeMode.Fixed,ItemSize=new Size(118,30)};
   Controls.Remove(panel);Controls.Add(tabs);
   Action<string> tab=title=>{
    var page=new TabPage(title){BackColor=BackColor,AutoScroll=true};
@@ -842,6 +843,8 @@ partial class Ledger : Form {
   Button("完整備份",()=>Output(true,false));Button("匯出全部 XLSX",()=>Output(false,false));Button("匯出符合列",()=>Output(false,true));
   status.Text=File.Exists(Marker)?"已有本機進度，按「接續上次」開啟。匯入會取代上次進度。":"請先選擇 XLSX 或還原備份";
   tab("報表中心");Line("報表範本與欄位設定");Button("設計報表",Design);
+  tab("AI 協作中心");Line("手動交換");
+  Button("① 匯出分析包",ExportAI);Button("② 匯入並預覽",()=>ImportAI(false));Button("重用規則",()=>ImportAI(true));Button("只看待覆核",PendingAI);Button("還原上次 AI 前資料",RestoreAI);
   FormClosing+=(s,e)=>{
    e.Cancel=busy;
    if(!busy&&current!=null)try{Persist(current,edits,active,Position(),original);}catch(Exception ex){Error(ex);e.Cancel=true;}
@@ -881,6 +884,7 @@ partial class Ledger : Form {
  static void Wait(Ledger ui){while(ui.busy){Application.DoEvents();System.Threading.Thread.Sleep(10);}}
  static void Test(int n){
   if(n>0)ReportTest(n);
+
   if(n<0){WideTest(-n);return;}
   string x=NewFile(),y=NewFile(),p=NewFile(),q=NewFile();
   Action<long> log=i=>{};
@@ -987,9 +991,9 @@ partial class Ledger : Form {
    home=Path.Combine(args.Length>0?dir:Path.GetDirectoryName(dir),"AutosaveV2");Directory.CreateDirectory(home);
    if(args.Length>0){testing=true;
     Application.ThreadException+=(s,e)=>{Console.WriteLine(e.Exception);Environment.Exit(1);};
-    var watchdog=new System.Threading.Thread(()=>{System.Threading.Thread.Sleep(60000);Console.WriteLine("Test timeout");Environment.Exit(1);});
+    var watchdog=new System.Threading.Thread(()=>{System.Threading.Thread.Sleep(120000);Console.WriteLine("Test timeout");Environment.Exit(1);});
     watchdog.IsBackground=true;watchdog.Start();
-    try{if(args[0]=="reports")ReportTest(100000);else Test(int.Parse(args[0]));}catch(Exception ex){Console.WriteLine(ex);Environment.ExitCode=1;}return;}
+    try{if(args[0]=="ai"){Application.EnableVisualStyles();AITest(1000);AITest(100000);}else if(args[0]=="reports")ReportTest(100000);else Test(int.Parse(args[0]));}catch(Exception ex){Console.WriteLine(ex);Environment.ExitCode=1;}return;}
    using(var guard=new System.Threading.Mutex(false,"Local\\LedgerStreamV2")){
     try{if(!guard.WaitOne(0)){MessageBox.Show("已開啟工作台");return;}}catch(System.Threading.AbandonedMutexException){}
    Application.EnableVisualStyles();Application.Run(new Ledger());}

@@ -14,3 +14,6 @@ __pycache__/
 *.xlsx
 *.jsonl
 *.exe
+
+*.json
+*.sqlite

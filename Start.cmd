@@ -5,7 +5,7 @@ if not exist "%CSC%" exit /b 1
 set "OUT=%TEMP%\LedgerStream-%RANDOM%-%RANDOM%.exe"
 set "MODE=winexe"
 if /i "%~1"=="test" set "MODE=exe"
-"%CSC%" /nologo /codepage:65001 /optimize+ /target:%MODE% /out:"%OUT%" /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Web.Extensions.dll /r:System.Xml.Linq.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll Ledger.cs Reports.cs
+"%CSC%" /nologo /codepage:65001 /optimize+ /target:%MODE% /out:"%OUT%" /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Web.Extensions.dll /r:System.Xml.Linq.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll Ledger.cs Reports.cs Collaboration.cs
 if errorlevel 1 (pause & exit /b 1)
 if /i "%~1"=="test" goto test
 move /y "%OUT%" "%~dp0LedgerStream.exe" >nul
