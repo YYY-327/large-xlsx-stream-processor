@@ -283,12 +283,11 @@ partial class Ledger {
  }
  void PendingAI(){
   Require();
-  int i=grid.ColumnCount-3;
-  if(i<0||!System.Text.RegularExpressions.Regex.IsMatch(grid.Columns[i].HeaderText,@"^AI[0-9]*狀態$")||
-     grid.Columns[i+1].HeaderText!=grid.Columns[i].HeaderText.Replace("狀態","建議")||
-     grid.Columns[i+2].HeaderText!=grid.Columns[i].HeaderText.Replace("狀態","理由")){
-   for(i=grid.ColumnCount-3;i>=0;i--)if(System.Text.RegularExpressions.Regex.IsMatch(grid.Columns[i].HeaderText,@"^AI[0-9]*狀態$")&&
-    grid.Columns[i+1].HeaderText==grid.Columns[i].HeaderText.Replace("狀態","建議")&&grid.Columns[i+2].HeaderText==grid.Columns[i].HeaderText.Replace("狀態","理由"))break;
+  int i;
+  for(i=grid.ColumnCount-3;i>=0;i--){
+   string name=grid.Columns[i].HeaderText;
+   if(System.Text.RegularExpressions.Regex.IsMatch(name,@"^AI[0-9]*狀態$")&&
+    grid.Columns[i+1].HeaderText==name.Replace("狀態","建議")&&grid.Columns[i+2].HeaderText==name.Replace("狀態","理由"))break;
   }
   if(i<0)throw new Exception("找不到 AI 覆核欄位，請先套用結果");
   LoadView(current,new Rule{conditions=new[]{new Rule{field=i,values=Outcomes.Skip(1).Take(3).ToArray()}}},null,false);
@@ -340,6 +339,7 @@ partial class Ledger {
     var reused=ParseReply(raw);RulesOnly(reused);
     var replay=ui.Prepare(reused,log);
     if(replay.counts[1]!=0||replay.counts[3]!=count/2-1)throw new Exception("reused patch");
+    ExpectAI(()=>RulesOnly(ParseReply(json.Serialize(new{format=Protocol,batch=b.id,rules=new object[0],updates=new[]{new{id="G1",value="A",reason="人工",confidence="high"}}}))),"沒有可重用");
     var path2=NewFile();var individual=ui.Package(path2,new[]{"編號","摘要"},"備註",false,log);
     string update=json.Serialize(new{format=Protocol,batch=individual.id,rules=new object[0],updates=new[]{new{id="R3",value="A",reason="人工",confidence="high"}}});
     var single=ui.Prepare(ParseReply(update),log);

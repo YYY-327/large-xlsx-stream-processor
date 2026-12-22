@@ -913,9 +913,11 @@ partial class Ledger : Form {
    Application.EnableVisualStyles();
    using(var ui=new Ledger()){
     ui.ShowInTaskbar=false;ui.StartPosition=FormStartPosition.Manual;ui.Location=new Point(-30000,-30000);ui.Show();
+    // Headless tests exercise cell navigation without a native scrollbar window.
+    ui.grid.ScrollBars=ScrollBars.None;
     if(!ui.helpButton.Visible||ui.helpButton.Width<80)throw new Exception("help visibility");
     Console.WriteLine("Opening help");
-    ui.helpButton.PerformClick();ui.Hide();
+    ui.helpButton.PerformClick();
     Console.WriteLine("Loading view");
     ui.LoadView(p,r,null,false);
     while(ui.busy){Application.DoEvents();System.Threading.Thread.Sleep(10);}
@@ -931,7 +933,7 @@ partial class Ledger : Form {
     ui.Go(100);
     var keyMessage=new Message();
     if(!ui.ProcessCmdKey(ref keyMessage,Keys.F1)||ui.Position()!=100)throw new Exception("F1");
-    Console.WriteLine("PASS help button F1 search close position");ui.Hide();
+    Console.WriteLine("PASS help button F1 search close position");
     if((string)ui.grid.Rows[100].Cells[0].Value!="00000200")throw new Exception("page");
     ui.Go((int)ui.hits-1);
     if(ui.grid.CurrentCell.RowIndex!=ui.hits-1)throw new Exception("end");
